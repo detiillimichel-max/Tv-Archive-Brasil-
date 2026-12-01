@@ -1,8 +1,12 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
+const catalogPath = resolve('public/catalog.json')
+const scanPath = resolve('reports/archive-scan/archive-playback-scan.jsonl')
 const csvPath = resolve('reports/archive-scan/active-playback.csv')
 const outputPath = resolve('public/playback-index.json')
+const reviewPath = resolve('reports/archive-scan/catalog-match-review.json')
+
 const duplicatePairs = [
   [
     "26Men-TroubleAtPinnaclePeak",
@@ -137,41 +141,143 @@ const duplicatePairs = [
 ]
 
 function parseCsv(text) {
-  const rows=[]; let row=[], field='', quoted=false
-  for(let i=0;i<text.length;i++) {
-    const c=text[i]
-    if(quoted) { if(c==='"' && text[i+1]==='"'){field+='"';i++} else if(c==='"') quoted=false; else field+=c }
-    else if(c==='"') quoted=true
-    else if(c===','){row.push(field);field=''}
-    else if(c==='\n'){row.push(field);rows.push(row);row=[];field=''}
-    else if(c!=='\\r') field+=c
+  const rows = []
+  let row = []
+  let field = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++ }
+      else if (c === '"') quoted = false
+      else field += c
+    } else if (c === '"') quoted = true
+    else if (c === ',') { row.push(field); field = '' }
+    else if (c === '\n') { row.push(field); rows.push(row); row = []; field = '' }
+    else if (c !== '\r') field += c
   }
-  if(field.length || row.length){row.push(field);rows.push(row)}
-  const [headers,...data]=rows
-  return data.filter(r=>r.length===headers.length).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]])))
+  if (field.length || row.length) { row.push(field); rows.push(row) }
+  const [headers, ...data] = rows
+  if (!headers) throw new Error('CSV sem cabeçalho')
+  return data.filter(r => r.length === headers.length)
+    .map(r => Object.fromEntries(headers.map((h, i) => [h, r[i]])))
 }
 
-const csv=parseCsv(await readFile(csvPath,'utf8'))
-const bySource=new Map()
-for(const row of csv) {
-  if(!row.source_item_id || !row.direct_playback_url) continue
-  const entry={source_item_id:row.source_item_id,direct_playback_active:true,direct_playback_url:row.direct_playback_url,media_filename:row.media_filename,media_format:row.media_format,media_size:Number(row.media_size)||null,http_status:Number(row.http_status)||null,content_type_http:row.content_type_http}
-  if(bySource.has(row.source_item_id)) throw new Error('source_item_id duplicado no CSV: '+row.source_item_id)
-  bySource.set(row.source_item_id,entry)
+const catalog = JSON.parse(await readFile(catalogPath, 'utf8'))
+const scan = (await readFile(scanPath, 'utf8')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
+const csv = parseCsv(await readFile(csvPath, 'utf8'))
+
+const catalogById = new Map(catalog.map(item => [item.catalog_id, item]))
+const scanById = new Map()
+for (const row of scan) {
+  if (!row.catalog_id || scanById.has(row.catalog_id)) throw new Error('catalog_id ausente ou duplicado na varredura: ' + row.catalog_id)
+  scanById.set(row.catalog_id, row)
 }
-const byCatalog=new Map(csv.map(r=>[r.catalog_id,r]))
-const index={}
-for(const row of csv) index[row.catalog_id]={source_item_id:row.source_item_id,direct_playback_active:true,direct_playback_url:row.direct_playback_url,media_filename:row.media_filename,media_format:row.media_format,media_size:Number(row.media_size)||null,http_status:Number(row.http_status)||null,content_type_http:row.content_type_http}
-let expanded=0
-for(const [source,first,second] of duplicatePairs) {
-  const base=bySource.get(source)
-  if(!base) throw new Error('Fonte duplicada sem mídia no CSV: '+source)
-  if(!index[first]) throw new Error('Primeiro catalog_id ausente do CSV: '+first)
-  if(index[second]) throw new Error('Segundo catalog_id já existe: '+second)
-  index[second]={...base}
-  expanded++
+const csvById = new Map()
+for (const row of csv) {
+  if (!row.catalog_id || csvById.has(row.catalog_id)) throw new Error('catalog_id ausente ou duplicado no CSV: ' + row.catalog_id)
+  csvById.set(row.catalog_id, row)
 }
-if(Object.keys(index).length!==csv.length+expanded) throw new Error('Contagem inesperada do índice')
-await mkdir(dirname(outputPath),{recursive:true})
-await writeFile(outputPath,JSON.stringify(index)+'\n')
-console.log(JSON.stringify({csv_rows:csv.length,unique_source_item_ids:bySource.size,duplicate_catalog_rows_expanded:expanded,index_entries:Object.keys(index).length,output:outputPath},null,2))
+
+if (catalogById.size !== catalog.length) throw new Error('catalog_id duplicado no catálogo')
+if (scan.length !== scanById.size) throw new Error('A varredura contém catalog_id repetido')
+if (csv.length !== csvById.size) throw new Error('O CSV contém catalog_id repetido')
+
+const index = {}
+let exactTitleMatches = 0
+let activeCount = 0
+for (const row of scan) {
+  const item = catalogById.get(row.catalog_id)
+  if (!item) throw new Error('Registro da varredura ausente no catálogo: ' + row.catalog_id)
+  if (item.title !== row.title) throw new Error('Título divergente para ' + row.catalog_id + ': ' + item.title + ' != ' + row.title)
+  if (!row.source_item_id) throw new Error('source_item_id ausente na varredura: ' + row.catalog_id)
+  exactTitleMatches++
+
+  const activeRow = csvById.get(row.catalog_id)
+  if (row.direct_playback_active === true) {
+    if (!activeRow) throw new Error('Mídia ativa ausente do CSV: ' + row.catalog_id)
+    if (activeRow.title !== row.title) throw new Error('Título do CSV diverge da varredura: ' + row.catalog_id)
+    if (activeRow.source_item_id !== row.source_item_id) throw new Error('source_item_id do CSV diverge: ' + row.catalog_id)
+    if (!row.direct_playback_url || activeRow.direct_playback_url !== row.direct_playback_url) throw new Error('URL direta diverge para ' + row.catalog_id)
+    activeCount++
+  } else if (activeRow) {
+    throw new Error('CSV marca como ativa uma mídia que a varredura não validou: ' + row.catalog_id)
+  }
+
+  index[row.catalog_id] = {
+    source_item_id: row.source_item_id,
+    record_match_status: 'EXACT_CATALOG_TITLE',
+    direct_playback_active: row.direct_playback_active === true,
+    direct_playback_url: row.direct_playback_active === true ? row.direct_playback_url : null,
+    media_filename: row.media_filename || null,
+    media_format: row.media_format || null,
+    media_size: Number(row.media_size) || null,
+    http_status: Number(row.http_status) || null,
+    content_type_http: row.content_type_http || null,
+    technical_status: row.direct_playback_active === true ? 'MEDIA_URL_VALIDATED' : (row.reason || 'MEDIA_NOT_VALIDATED')
+  }
+}
+
+if (activeCount !== csv.length) throw new Error('Quantidade de mídias ativas diverge: scan=' + activeCount + ', CSV=' + csv.length)
+
+const unmatched = catalog.filter(item => !scanById.has(item.catalog_id))
+const unmatchedIds = new Set(unmatched.map(item => item.catalog_id))
+const reviewedIds = new Set()
+const reviewPairs = duplicatePairs.map(([source, first, second]) => {
+  const original = scanById.get(first)
+  const candidate = catalogById.get(second)
+  if (!original || original.source_item_id !== source) throw new Error('Registro de origem não confere no par: ' + source)
+  if (!candidate || !unmatchedIds.has(second)) throw new Error('Registro candidato não está entre os não mapeados: ' + second)
+  if (reviewedIds.has(second)) throw new Error('catalog_id candidato repetido na revisão: ' + second)
+  reviewedIds.add(second)
+  index[second] = {
+    source_item_id: null,
+    record_match_status: 'NEEDS_SOURCE_MATCH_REVIEW',
+    direct_playback_active: false,
+    direct_playback_url: null,
+    technical_status: 'NOT_ASSOCIATED_PENDING_TITLE_REVIEW',
+    candidate_source_item_id: source
+  }
+  return {
+    candidate_catalog_id: second,
+    candidate_title: candidate.title,
+    candidate_source_item_id: source,
+    source_catalog_id: first,
+    source_title: original.title,
+    source_title_matches_catalog: original.title === catalogById.get(first)?.title,
+    candidate_title_matches_source: candidate.title === original.title,
+    status: 'MANUAL_REVIEW_REQUIRED'
+  }
+})
+if (reviewedIds.size !== unmatchedIds.size) {
+  const missing = [...unmatchedIds].filter(id => !reviewedIds.has(id))
+  throw new Error('Há catalog_id sem mapeamento e sem par de revisão: ' + missing.join(', '))
+}
+
+const review = {
+  generated_at_utc: new Date().toISOString(),
+  catalog_records: catalog.length,
+  source_records_exactly_matched: scan.length,
+  exact_title_matches: exactTitleMatches,
+  active_media_records: activeCount,
+  catalog_records_pending_source_match: unmatched.length,
+  rule: 'A mídia não é copiada para um segundo catalog_id quando o título editorial não foi confirmado. Os candidatos permanecem sem source_item_id e sem URL direta até revisão.',
+  review_pairs: reviewPairs
+}
+
+await mkdir(dirname(outputPath), { recursive: true })
+await mkdir(dirname(reviewPath), { recursive: true })
+await writeFile(outputPath, JSON.stringify(index) + '\n')
+await writeFile(reviewPath, JSON.stringify(review, null, 2) + '\n')
+console.log(JSON.stringify({
+  catalog_records: catalog.length,
+  source_records_exactly_matched: scan.length,
+  exact_title_matches: exactTitleMatches,
+  active_media_records: activeCount,
+  catalog_records_pending_source_match: unmatched.length,
+  candidate_pairs_needing_manual_review: reviewPairs.length,
+  playback_index_entries: Object.keys(index).length,
+  automatic_media_copy_to_candidates: 0,
+  output: outputPath,
+  review: reviewPath
+}, null, 2))

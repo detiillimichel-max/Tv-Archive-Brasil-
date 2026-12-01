@@ -143,7 +143,7 @@ function parseCsv(text) {
     if(quoted) { if(c==='"' && text[i+1]==='"'){field+='"';i++} else if(c==='"') quoted=false; else field+=c }
     else if(c==='"') quoted=true
     else if(c===','){row.push(field);field=''}
-    else if(c==='\\n'){row.push(field);rows.push(row);row=[];field=''}
+    else if(c==='\n'){row.push(field);rows.push(row);row=[];field=''}
     else if(c!=='\\r') field+=c
   }
   if(field.length || row.length){row.push(field);rows.push(row)}
@@ -173,5 +173,5 @@ for(const [source,first,second] of duplicatePairs) {
 }
 if(Object.keys(index).length!==csv.length+expanded) throw new Error('Contagem inesperada do índice')
 await mkdir(dirname(outputPath),{recursive:true})
-await writeFile(outputPath,JSON.stringify(index)+'\\n')
+await writeFile(outputPath,JSON.stringify(index)+'\n')
 console.log(JSON.stringify({csv_rows:csv.length,unique_source_item_ids:bySource.size,duplicate_catalog_rows_expanded:expanded,index_entries:Object.keys(index).length,output:outputPath},null,2))

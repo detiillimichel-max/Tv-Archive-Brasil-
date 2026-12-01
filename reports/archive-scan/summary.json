@@ -1,0 +1,35 @@
+{
+  "catalog_path": "/home/ubuntu/upload/catálogocompleto50.140registros.catalog.jsonl.txt",
+  "unique_identifiers_scanned": 50114,
+  "result_rows": 50114,
+  "active_direct_playback": 42838,
+  "inactive_or_missing": 7276,
+  "workers": 64,
+  "generated_at_utc": "2026-12-01T20:22:32Z",
+  "active_by_format": {
+    "MPEG4": 13716,
+    "h.264": 25978,
+    "512Kb MPEG4": 2908,
+    "h.264 720P": 6,
+    "h.264 MPEG4": 163,
+    "64Kb MPEG4": 6,
+    "Matroska": 34,
+    "HEVC": 4,
+    "MPEG2": 1,
+    "h.264 IA": 8,
+    "QuickTime": 4,
+    "h.264 HD": 2,
+    "Ogg Video": 2,
+    "HiRes MPEG4": 3,
+    "256Kb MPEG4": 1,
+    "mp4": 1,
+    "Other": 1
+  },
+  "reasons": {
+    "no_public_media_file": 7189,
+    "ConnectionError": 60,
+    "RetryError": 1,
+    "dark_item": 25,
+    "metadata_ConnectionError": 1
+  }
+}
